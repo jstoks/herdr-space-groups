@@ -15,6 +15,10 @@
 // space in that folder: its group, repo and branch come from there instead of the
 // terminal's own folder. Agents that work in another checkout than they started in set it.
 //
+// A terminal labeled `agent.worktree.<id>={"path": ..., "title": ..., "status": ..., "at": ms}`
+// has a sub-agent working in a checkout of its own: it shows as a row under the space, with
+// that checkout's branch. hooks/claude-worktrees.sh writes these for Claude Code.
+//
 // A space joins the group picked for it in the icon picker (shared("space.groups")),
 // else the first group listing its name in `spaces`, else the first with a `match`
 // substring in its live folder, the folder it was made in, or its name. Icons chosen in
@@ -44,12 +48,50 @@ export function config() {
   };
 }
 
-// Terminal address -> its work.folder label, read once per look (each read copies every terminal).
+// Terminal address -> its work.folder label, and -> its agent worktrees, read once per
+// look (each read copies every terminal).
 let work = {};
+let agentWork = {};
+const AGENT_WORKTREE = "agent.worktree.";
 export function readWork() {
-  const next = {};
-  for (const t of terminals()) if (t.labels?.["work.folder"]) next[t.address] = t.labels["work.folder"];
+  const next = {}, agents = {};
+  for (const t of terminals()) {
+    const labels = t.labels ?? {};
+    if (labels["work.folder"]) next[t.address] = labels["work.folder"];
+    for (const [key, value] of Object.entries(labels)) {
+      if (!key.startsWith(AGENT_WORKTREE) || !value) continue;
+      let v;
+      try { v = JSON.parse(value); } catch { continue; }
+      if (!v || typeof v.path !== "string" || !v.path) continue;
+      (agents[t.address] ??= []).push({
+        id: key.slice(AGENT_WORKTREE.length), terminal: t.address, path: v.path,
+        title: typeof v.title === "string" ? v.title : "", status: typeof v.status === "string" ? v.status : "working",
+        at: Number.isFinite(v.at) ? v.at : 0,
+      });
+    }
+  }
   work = next;
+  agentWork = agents;
+}
+
+// The agent worktrees labeled on a space's panes' terminals (`agent.worktree.<id>` =
+// {"path", "title"?, "status"?, "at"?}), oldest first: sub-agents working in a checkout of their own.
+export function agentWorktrees(panes) {
+  const seen = new Set(), out = [];
+  for (const p of panes) {
+    if (!p.terminal || seen.has(p.terminal)) continue;
+    seen.add(p.terminal);
+    out.push(...(agentWork[p.terminal] ?? []));
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+// An agent worktree's status and age, like a space's statusTail.
+export function agentTail(a, t) {
+  const color = t[a.status] ?? t.unknown;
+  return h_flex().flex_none().gap(4).items_center().text_size(11).text_color(color)
+    .when(a.status !== "idle", (el) => el.child(div().child(a.status === "working" ? "◐" : "●")))
+    .when(a.at > 0, (el) => el.child(div().text_color(t.dim).child(age(Date.now() - a.at))));
 }
 
 // The first labeled work folder among a space's panes, or null.

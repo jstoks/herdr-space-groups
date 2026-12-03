@@ -17,6 +17,7 @@ Top to bottom, inside the sidebar block it replaces (the shipped `spaces` block 
   - A second line, 27px in, at 11.5px in `dim`: the agent's terminal title (status glyphs stripped) when there is one, else `repo · branch` with `↑2` in `ansi2` and `↓1` in `ansi1`. The repo is left out when the name already says it; `main` and `master` are left out.
   - Heights: 30px for one line, 42px for two, 28px for a worktree row.
 - **Worktree rows** under their repo's main checkout, 22px in, with a 13px branch icon in place of the avatar, showing branch and ahead/behind. A space is a worktree when its folder is a linked `git worktree` of a repo another space has checked out; Herdr's own New worktree (space menu or `+` menu) makes exactly these, under `worktrees.directory`.
+- **Agent worktree rows** under a space, 30px in, 26px tall, at 12px: a 12px branch icon, what the agent is doing in `muted`, its branch in `dim` (left out when it only repeats the agent's id, as Claude Code's `worktree-agent-<id>` does), and `◐` with its age while it works. One row per `agent.worktree.<id>` label on the space's terminals, oldest first. Not drawn in the narrow rail.
 - **Stale line**: spaces whose name starts with `stale · ` drop that prefix, draw at 55% opacity and fold under a 22px "Stale · N" line (35px in) at the end of their group.
 - **Other machines**: once another machine is known (`hc machine ls`), rows are grouped by machine instead of by folder: a 26px header per machine with a monitor or server icon, a green or `dim` connection dot, a `+` for a new space there and a fold chevron.
 - **Narrow rail**: when the layout node `sidebar` is under 160px wide, each space is a 32px cell with its number and a `●` (blocked or done) or `·` in its status color.
@@ -34,6 +35,7 @@ Top to bottom, inside the sidebar block it replaces (the shipped `spaces` block 
   - Every group's icon pool, one grid each. Clicking an icon sets it and closes the popup. Esc closes it.
 - **Grouping**: a space joins the group picked for it in the icon picker, else the first group listing its exact name in `spaces`, else the first group whose `match` substring appears in the space's current folder, the folder it was made in, or its name. Otherwise it joins the catch-all group.
 - **Current folder**: a terminal labeled `work.folder=<path>` (`hc label t3 work.folder=~/src/app--alt`) puts its space there, for agents that start in one checkout and work in another. Otherwise it is the first terminal's live folder.
+- **Agent worktrees**: a terminal labeled `agent.worktree.<id>={"path": ..., "title": ..., "status": "working", "at": <ms>}` has a sub-agent working in a checkout of its own. Its branch and ahead/behind are looked up like a space's. Click the row to focus that terminal's pane; hover shows the path. Any tool can write these labels; `hooks/claude-worktrees.sh` does it for Claude Code (see Built from).
 - **Icons**: a picked icon wins, then a leading emoji in the space's name, then one from the group's pool, chosen by a hash of the space id and skipping icons another space in the group already shows. An empty `icons` pool shows initials.
 - **Git**: looked up when a space appears or moves folder, when a command or agent turn ends in that repo, when a machine reconnects, on any change in a local repo's git folder, and every 60 seconds for repos in view while the window is in front.
 - **Clones** (optional `clones` prop, `[[pattern, label], ...]`): a repo whose name matches a pattern is a clone. Its row shows the label (`"alt-$1"` fills in the match) as a badge in the group's color, and its branch under the name instead of the agent's title. Without the prop nothing changes.
@@ -73,8 +75,15 @@ Top to bottom, inside the sidebar block it replaces (the shipped `spaces` block 
 - Shipped pieces it uses: the `menu` mod (right-click), the `machine-add` dialog (logout warning), and icons from `mods/workspace-chrome/` (`chevron-down`, `chevron-right`, `plus`, `check`, `branch`, `server`, `monitor`).
 - Programs: `git` in every space's folder (locally or on the space's machine), `hc machine ls --json` every 15 seconds, and `/bin/sh` to run `claude` from the icon picker.
 
+- Optional Claude Code hook, `hooks/claude-worktrees.sh` (needs `hc` and `jq`; does nothing outside a Herdr terminal). It labels sub-agents started with `isolation: "worktree"` (`SubagentStart` gives the agent id and its worktree as `cwd`; `SubagentStop` removes the label), sets `work.folder` after `EnterWorktree` and clears it after `ExitWorktree`, and clears stale labels on `SessionStart`. Titles come from the `Agent` call's `description`, queued at `PreToolUse` and paired by agent type. Wire it into `~/.claude/settings.json` for `PreToolUse` (matcher `Agent|Task`), `PostToolUse` (matcher `EnterWorktree|ExitWorktree`), `SubagentStart`, `SubagentStop` and `SessionStart`:
+
+  ```json
+  { "type": "command", "command": "~/.claude/hooks/claude-worktrees.sh", "timeout": 5 }
+  ```
+
 ## Watch out
 
+- Agent worktree rows only know what the labels say: a sub-agent waiting on a permission prompt still shows `◐`, and worktrees made before the hook was wired in (or by a session that was killed) never show. A sub-agent that changed nothing has its worktree removed when it stops, so its row goes with it.
 - It runs programs: `git` for every space, `hc` for machines, `claude -p` when you ask the picker for emoji, and the system's URL opener (`open`, `xdg-open` or `start`) when you click a port chip. With `phoenix_port` it reads `config/dev.secret.exs` and `config/dev.exs` in each checkout. The picker sends your description to Anthropic through your own Claude Code login. Without `claude` on the machine, only Generate fails; everything else works.
 - Herdr's PATH often misses version managers, so the picker looks for `claude` in `/usr/local/bin`, `/opt/homebrew/bin`, `~/.asdf/installs/nodejs/*/bin` and `~/.local/bin`. Add your own location to `FIND_CLAUDE` in `mods/space-icon/main.js` if it lives elsewhere.
 - Folder groups only show while every space is on this computer. Once another machine is known, the list groups by machine, as the shipped mod does.
@@ -96,6 +105,8 @@ Top to bottom, inside the sidebar block it replaces (the shipped `spaces` block 
 - With `clones` set, a clone checkout's row shows its label badge, and the sort popup offers Clone; without it, neither appears.
 - With `"phoenix_port": true`, a Phoenix checkout's row shows its dev port, and clicking it opens the browser there.
 - `space-groups.next` from a key moves to the space below in the drawn order and wraps at the end.
+- With the hook wired in, an agent launching two sub-agents with `isolation: "worktree"` shows two rows under its space with their descriptions and `◐`; they go when the sub-agents finish.
+- After `EnterWorktree`, the space's branch is the worktree's; after `ExitWorktree`, it is back.
 - Narrowing the sidebar under 160px shows numbered rail cells.
 - `shared("space.avatars")` has an entry for every space, and picking a new icon in the picker updates it.
 

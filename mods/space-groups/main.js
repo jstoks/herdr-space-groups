@@ -8,7 +8,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, run, nextCommand, openOverlay, exec, hc, readTextFile, theme, shared, setShared, watchFolder, window, layout, props } from "herdr";
-import { config, classify, assignIcons, prunePicks, groupedRows, sortRows, avatar, readWork, workFolder, agentNote, cloneLabel, cloneBadge, staleName, statusTail, sortButton, sortMenu } from "./groups.js";
+import { config, classify, assignIcons, prunePicks, groupedRows, sortRows, avatar, readWork, workFolder, agentWorktrees, agentTail, agentNote, cloneLabel, cloneBadge, staleName, statusTail, sortButton, sortMenu } from "./groups.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -26,10 +26,15 @@ const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 // first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
 function place(s, ps) {
-  const tabs = new Set((s.tabs ?? []).map((c) => c.id));
-  const mine = ps.filter((p) => tabs.has(p.tab));
+  const mine = panesOf(s, ps);
   return workFolder(mine) || mine.find((p) => p.cwd)?.cwd || s.folder;
 }
+function panesOf(s, ps) {
+  const tabs = new Set((s.tabs ?? []).map((c) => c.id));
+  return ps.filter((p) => tabs.has(p.tab));
+}
+// Where each of a space's agent worktrees is, as a git key like where()'s.
+const agentWhere = (s, a) => JSON.stringify([s.machine ?? null, a.path]);
 const rowHeight = ({ tree, two }) => (tree ? 28 : two ? 42 : 30);
 const RAIL_CELL = 32;
 // A space's name and its git tail never shrink below this, so a short one ("api")
@@ -187,7 +192,9 @@ export default class Spaces extends View {
     // Moved there: what it knew of that place may be old.
     const at = {};
     for (const s of sp) at[s.id] = where(s, ps);
-    const keys = new Set(Object.values(at).filter((k) => JSON.parse(k)[1]));
+    // Agent worktrees' checkouts are looked at too, for their branch.
+    const agentKeys = sp.flatMap((s) => agentWorktrees(panesOf(s, ps)).map((a) => agentWhere(s, a)));
+    const keys = new Set([...Object.values(at), ...agentKeys].filter((k) => JSON.parse(k)[1]));
     for (const k of Object.keys(this.git)) if (!keys.has(k)) {
       delete this.git[k];
       delete this.checked[k];
@@ -533,7 +540,45 @@ export default class Spaces extends View {
       .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
   }
 
-  row({ w, i, g, tree }, t) {
+  // A space's row, with a row under it for each agent working in a worktree of its own.
+  row(r, t) {
+    const own = this.spaceRow(r, t);
+    const agents = this.agents.get(r.w.id) ?? [];
+    if (!agents.length) return own;
+    return v_flex().flex_none().child(own)
+      .children(agents.map((a, n) => this.agentRow(r.w, a, n === agents.length - 1 ? "└─" : "├─", t)));
+  }
+
+  // One agent worktree: its branch icon, what the agent is doing, its branch, its status.
+  // Click to show the agent's pane.
+  agentRow(w, a, _tree, t) {
+    const g = this.git[agentWhere(w, a)];
+    const raw = g?.branch ?? a.path.replace(/\/+$/, "").split("/").pop();
+    // A branch named after the agent ("worktree-agent-<id>") says nothing a title doesn't.
+    const branch = a.title && raw.includes(a.id) ? "" : raw;
+    return h_flex()
+      .id(`agent-${w.id}-${a.id}`)
+      .h(26)
+      .flex_none()
+      .px(8)
+      .pl(30)
+      .gap(7)
+      .items_center()
+      .rounded(8)
+      .text_size(12)
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .tooltip(a.path)
+      .on_click(() => run("pane.focus", { terminal: a.terminal }))
+      .child(svg("mods/workspace-chrome/branch.svg").size(12).flex_none().text_color(t.dim))
+      .child(div().flex_1().min_w(SIDE_MIN).truncate().text_color(t.muted).child(a.title || raw))
+      .child(h_flex().flex_initial().min_w(0).gap(5).items_center().text_size(11).text_color(t.dim)
+        .when(Boolean(a.title && branch), (el) => el.child(div().min_w(0).max_w(110).truncate().child(branch)))
+        .when(g?.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`\u2191${g.ahead}`))))
+      .child(agentTail(a, t));
+  }
+
+  spaceRow({ w, i, g, tree }, t) {
     const clone = g && !tree ? cloneLabel(g.name, this.groups) : null;
     const groupColor = this.groups.groups.find((c) => c.name === this.groupOf.get(w.id))?.color ?? t.accent;
     // A space in a clone shows its branch under the name; others show what their agent is doing.
@@ -660,6 +705,7 @@ export default class Spaces extends View {
       const tabs = new Set((s.tabs ?? []).map((c) => c.id));
       return [s.id, agentNote(ps.filter((p) => tabs.has(p.tab)))];
     }));
+    this.agents = new Map(sp.map((s) => [s.id, agentWorktrees(panesOf(s, ps))]));
     this.icons = assignIcons(sp, this.groupOf, this.groups, (name) => EMOJI.exec(name)?.[0]);
     prunePicks(ids);
     this.publishAvatars(sp, kept, t);
