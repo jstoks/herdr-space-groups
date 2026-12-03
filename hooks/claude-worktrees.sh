@@ -71,7 +71,7 @@ PostToolUse)
   esac
   ;;
 SessionStart)
-  rm -f "$dir"/*.queue
+  rm -f "$dir"/*.queue "$dir"/*.queue.*
   stale=$(hc get "$t" --json 2>/dev/null | jq -r '.labels // {} | keys[] | select(startswith("agent.worktree.")) | . + "="')
   [ -n "$stale" ] && label $stale
   ;;
