@@ -331,6 +331,11 @@ const SORTS = [
 ];
 const sortsFor = (clones) => SORTS.filter((m) => clones || m.id !== "clone");
 const sortMode = (clones) => sortsFor(clones).find((m) => m.id === shared("spaces.sort")) ?? SORTS[0];
+export const sortId = (cfg) => sortMode(cfg.clones.length > 0).id;
+// Whether the groups are sorted too (the menu's checkbox, shared("spaces.sortGroups")). Only
+// A–Z and Recent sort groups; Manual and Clone keep the groups' own order.
+const groupSorts = new Set(["name", "recent"]);
+export const groupsSorted = (cfg) => shared("spaces.sortGroups") === true && groupSorts.has(sortId(cfg));
 
 // The button by the Spaces heading: the sort icon and the current order; opens the menu.
 export function sortButton(t, cfg) {
@@ -338,7 +343,7 @@ export function sortButton(t, cfg) {
   return h_flex().id("space-sort").px(6).h(22).mr(2).gap(4).items_center().rounded(5).text_size(11).cursor_pointer()
     .hover((s) => s.bg(t.hover).text_color(t.foreground))
     .tooltip("Sort spaces")
-    .on_click(() => openOverlay({ mod: "space-groups", kind: "popup", width: 190, height: clones ? 170 : 140, props: { sortMenu: true, clones } }))
+    .on_click(() => openOverlay({ mod: "space-groups", kind: "popup", width: 190, height: clones ? 215 : 185, props: { sortMenu: true, clones } }))
     .child(svg("mods/space-groups/sort.svg").size(12).flex_none())
     .child(sortMode(clones).label)
     .child(svg("mods/workspace-chrome/chevron-down.svg").size(10).flex_none());
@@ -358,7 +363,23 @@ export function sortMenu(t) {
         closeOverlay(props().overlay);
       })
       .child(div().flex_1().child(m.label))
-      .when(m.id === on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(14).flex_none()))));
+      .when(m.id === on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(14).flex_none()))))
+    .child(sortGroupsBox(t, on));
+}
+
+// "Sort groups too": greyed out and unchecked under Manual and Clone; stays open on click.
+function sortGroupsBox(t, mode) {
+  const can = groupSorts.has(mode);
+  const checked = can && shared("spaces.sortGroups") === true;
+  return v_flex().pt(4).mt(4).border_t(1).border_color(t.border)
+    .child(h_flex().id("sort-groups").h(31).px(8).gap(9).rounded(7).items_center().text_color(t.foreground)
+      .when(can, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { setShared("spaces.sortGroups", !checked); cx.notify(); }))
+      .when(!can, (el) => el.opacity(0.4))
+      .child(h_flex().size(14).flex_none().rounded(3).border_1().items_center().justify_center()
+        .border_color(checked ? t.accent : t.dim).when(checked, (el) => el.bg(t.accent)
+          .child(svg("mods/workspace-chrome/check.svg").size(10).text_color("#ffffff"))))
+      .child(div().flex_1().child("Sort groups too")));
 }
 
 const recent = (w) => Math.max(0, ...(w.tabs ?? []).map((c) => Math.max(c.changed_at ?? 0, c.working_since ?? 0)));
@@ -369,6 +390,22 @@ const cloneNumber = (r, cfg) => {
   const n = label.match(/\d+/);
   return n ? Number(n[0]) : label === "main" ? 0 : 1;
 };
+
+// Group names in the order they're drawn: their own order, or sorted with the spaces when
+// groupsSorted (A–Z by name, Recent by their latest space). The catch-all group stays last then.
+export function groupOrder(rows, groupOf, cfg) {
+  if (!groupsSorted(cfg)) return cfg.order;
+  const named = cfg.order.filter((n) => n !== cfg.other);
+  const latest = (name) => Math.max(0, ...rows.filter((r) => groupOf.get(r.w.id) === name).map((r) => recent(r.w)));
+  const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });
+  named.sort(sortId(cfg) === "recent" ? (a, b) => latest(b) - latest(a) || byName(a, b) : byName);
+  return [...named, cfg.other];
+}
+
+// Every space id in the order the grouped list shows them, folded groups included.
+export function viewOrder(rows, groupOf, cfg) {
+  return groupOrder(rows, groupOf, cfg).flatMap((name) => sortRows(rows.filter((r) => groupOf.get(r.w.id) === name), cfg).map((r) => r.w.id));
+}
 
 // Rows in the chosen order. A space's worktree rows (`tree`) stay right under it.
 export function sortRows(rows, cfg) {
@@ -403,7 +440,7 @@ const loadStaleOpen = () => {
 // move(name, cx), drop(cx) (moves it to `over`, wherever the button comes up) }.
 export function groupedRows(rows, groupOf, cfg, draw, t, drag = {}, hover = {}, gdrag = {}) {
   const shut = loadFolded();
-  const names = cfg.order;
+  const names = groupOrder(rows, groupOf, cfg);
   const items = [];
   let activeAt = -1;
   for (const name of names) {

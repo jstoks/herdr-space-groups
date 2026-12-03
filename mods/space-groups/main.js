@@ -8,7 +8,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, run, nextCommand, openOverlay, exec, hc, readTextFile, theme, shared, setShared, watchFolder, window, layout, props } from "herdr";
-import { config, classify, assignIcons, prunePicks, groupedRows, sortRows, avatar, readWork, workFolder, agentWorktrees, agentTail, agentNote, cloneLabel, cloneBadge, staleName, statusTail, sortButton, sortMenu, colorMenu, pinGroup, moveGroup, noteSpaces, gone } from "./groups.js";
+import { config, classify, assignIcons, prunePicks, groupedRows, sortRows, avatar, readWork, workFolder, agentWorktrees, agentTail, agentNote, cloneLabel, cloneBadge, staleName, statusTail, sortButton, sortMenu, colorMenu, pinGroup, moveGroup, noteSpaces, gone, sortId, groupsSorted, groupOrder, viewOrder } from "./groups.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -376,12 +376,37 @@ export default class Spaces extends View {
   }
 
   // Ends a group drag: the group moves to the heading the line is on, wherever the button came up.
+  // In a sorted list, what's shown becomes the manual order first and the list goes to Manual.
   dropGroup(cx) {
     const from = this.pressedGroup, to = this.overHeading;
     this.pressedGroup = null;
     this.overHeading = null;
-    if (from !== null && to !== null && from !== to) moveGroup(this.groups, from, to);
+    if (from !== null && to !== null && from !== to) {
+      if (sortId(this.groups) === "manual") moveGroup(this.groups, from, to);
+      else {
+        moveGroup({ order: this.shownGroups ?? this.groups.order }, from, to);
+        this.applyOrder(this.viewIds);
+        setShared("spaces.sort", "manual");
+      }
+    }
     cx.notify();
+  }
+
+  // The groups as shown become their manual order (when the sort orders them).
+  keepShownGroups() {
+    if (groupsSorted(this.groups) && this.shownGroups) setShared("space.groupOrder", this.shownGroups);
+  }
+
+  // Moves spaces so their own (manual) order is `ids`; spaces not in it keep their place after.
+  applyOrder(ids) {
+    const order = spaces().map((s) => s.id);
+    const target = [...ids.filter((id) => order.includes(id)), ...order.filter((id) => !ids.includes(id))];
+    for (let n = 0; n < target.length; n++) {
+      const from = order.indexOf(target[n]);
+      if (from === n) continue;
+      run("space.move", { id: target[n], index: n + 1 });
+      order.splice(n, 0, order.splice(from, 1)[0]);
+    }
   }
 
   menu(w) {
@@ -439,6 +464,9 @@ export default class Spaces extends View {
     const rows = this.ordered();
     this.order = [];
     this.railed = false; // rows drawn beside a group rail, which shows the nesting, so worktrees indent less
+    this.shownGroups = null; // group names as drawn, when grouped
+    // Every space as the list shows it (sorted, grouped), for drop lines and for saving a sorted view as the manual order.
+    const setView = (ids) => { this.viewIds = ids; this.viewAt = new Map(ids.map((id, n) => [id, n])); };
     const draw = (r) => { this.order.push(r.w.id); return collapsed ? this.compact(r, t) : this.row(r, t); };
     // Where the active space's row lands among the children this returns: the list scrolls by its direct
     // children, and machine headers, login notes and loading rows count too.
@@ -482,15 +510,19 @@ export default class Spaces extends View {
           move: (name, cx) => { this.overHeading = name; cx.notify(); },
           drop: (cx) => this.dropGroup(cx),
         };
+        this.shownGroups = groupOrder(rows, this.groupOf, this.groups);
+        setView(viewOrder(rows, this.groupOf, this.groups));
         const { items, activeAt } = groupedRows(rows, this.groupOf, this.groups, draw, t, drag, hover, gdrag);
         this.activeAt = activeAt;
         return items;
       }
       const sorted = sortRows(rows, this.groups);
+      setView(sorted.map((r) => r.w.id));
       this.activeAt = sorted.findIndex(r => r.w.active);
       return sorted.map(draw);
     }
     const machineNames = [null, ...remote];
+    setView(machineNames.flatMap((m) => sortRows(rows.filter((r) => (r.w.machine ?? null) === m), this.groups).map((r) => r.w.id)));
     return machineNames.flatMap((m) => {
       const mine = sortRows(rows.filter((r) => (r.w.machine ?? null) === m), this.groups);
       const repair = this.reconnecting[m];
@@ -628,7 +660,9 @@ export default class Spaces extends View {
     const below = !tree && (Boolean(note) || Boolean(g));
     const on = w.active;
     const { stale, name } = staleName(w.name, this.groups);
-    const fromIndex = this.pressedAt;
+    // Drop lines go by where rows are shown, which a sort makes differ from the spaces' own order.
+    const fromIndex = this.viewAt?.get(this.pressed) ?? this.pressedAt;
+    const here = this.viewAt?.get(w.id) ?? i;
     const fill = fillOf(this.colors[w.id], t);
     return v_flex()
       .relative()
@@ -644,8 +678,8 @@ export default class Spaces extends View {
       .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
       .when(this.pressed !== null && this.over === w.id && this.pressed !== w.id, (el) => el.child(
         div().absolute().left(0).right(0).h(2).bg(t.accent)
-          .when(fromIndex < i, line => line.bottom(0))
-          .when(fromIndex > i, line => line.top(0)),
+          .when(fromIndex < here, line => line.bottom(0))
+          .when(fromIndex > here, line => line.top(0)),
       ))
       .on_mouse_down("left", () => {
         this.pressed = w.id;
@@ -673,8 +707,18 @@ export default class Spaces extends View {
         this.over = null;
         this.overGroup = null;
         if (from !== null && over === w.id && from !== w.id) {
-          const index = spaces().findIndex(s => s.id === w.id);
-          if (index !== -1) run("space.move", { id: from, index: index + 1 });
+          if (sortId(this.groups) === "manual") {
+            const index = spaces().findIndex(s => s.id === w.id);
+            if (index !== -1) run("space.move", { id: from, index: index + 1 });
+          } else {
+            // Sorted: what's shown, with this move, becomes the manual order, and the list goes to Manual.
+            const ids = this.viewIds.filter((id) => id !== from);
+            const at = ids.indexOf(w.id);
+            ids.splice(this.viewAt.get(from) < this.viewAt.get(w.id) ? at + 1 : at, 0, from);
+            this.keepShownGroups();
+            this.applyOrder(ids);
+            setShared("spaces.sort", "manual");
+          }
           // Dropped among another group's spaces: it joins that group.
           const into = this.groupOf.get(w.id);
           if (this.groups.groups.length && into && into !== this.groupOf.get(from)) pinGroup(from, into);
