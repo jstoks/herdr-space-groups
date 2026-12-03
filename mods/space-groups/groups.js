@@ -296,11 +296,20 @@ export function assignIcons(spaces, groupOf, cfg, leadingEmoji) {
   return out;
 }
 
-// Drops picked icons and groups of spaces that are gone.
+// Space ids seen since this copy started. While Herdr starts, spaces() can be empty or
+// partial for a moment, so a pick is only dropped once its space was seen and then went away.
+const seen = new Set();
+export function noteSpaces(ids) {
+  for (const id of ids) seen.add(id);
+}
+export const gone = (id, ids) => seen.has(id) && !ids.has(id);
+
+// Drops picked icons and groups of spaces that were closed.
 export function prunePicks(ids) {
+  noteSpaces(ids);
   for (const key of ["space.icons", "space.groups"]) {
     const picks = shared(key) ?? {};
-    const kept = Object.fromEntries(Object.entries(picks).filter(([id]) => ids.has(id)));
+    const kept = Object.fromEntries(Object.entries(picks).filter(([id]) => !gone(id, ids)));
     if (Object.keys(kept).length !== Object.keys(picks).length) setShared(key, kept);
   }
 }

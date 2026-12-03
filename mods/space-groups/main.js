@@ -8,7 +8,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, run, nextCommand, openOverlay, exec, hc, readTextFile, theme, shared, setShared, watchFolder, window, layout, props } from "herdr";
-import { config, classify, assignIcons, prunePicks, groupedRows, sortRows, avatar, readWork, workFolder, agentWorktrees, agentTail, agentNote, cloneLabel, cloneBadge, staleName, statusTail, sortButton, sortMenu, colorMenu, pinGroup, moveGroup } from "./groups.js";
+import { config, classify, assignIcons, prunePicks, groupedRows, sortRows, avatar, readWork, workFolder, agentWorktrees, agentTail, agentNote, cloneLabel, cloneBadge, staleName, statusTail, sortButton, sortMenu, colorMenu, pinGroup, moveGroup, noteSpaces, gone } from "./groups.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -739,7 +739,9 @@ export default class Spaces extends View {
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
     const sp = spaces();
     const ids = new Set(sp.map(p => p.id));
-    const kept = Object.fromEntries(Object.entries(shared("space.colors") ?? {}).filter(([id]) => ids.has(id)));
+    noteSpaces(ids);
+    // Only spaces closed while this runs lose their color; at startup the list can be partial.
+    const kept = Object.fromEntries(Object.entries(shared("space.colors") ?? {}).filter(([id]) => !gone(id, ids)));
     let changed = Object.keys(kept).length !== Object.keys(shared("space.colors") ?? {}).length;
     for (const p of sp) {
       if (kept[p.id] || p.name === "~") continue;
