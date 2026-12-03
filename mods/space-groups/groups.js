@@ -391,7 +391,7 @@ const loadStaleOpen = () => {
 // `drag` lets a header take a dragged space: { dragging: space id or null, over: header name
 // under it, move(name, cx), drop(name, cx) }. `hover` is the header the pointer is on.
 // `gdrag` drags headers to reorder: { dragging: group name or null, over, start(name),
-// move(name, cx), end(cx) }.
+// move(name, cx), drop(cx) (moves it to `over`, wherever the button comes up) }.
 export function groupedRows(rows, groupOf, cfg, draw, t, drag = {}, hover = {}, gdrag = {}) {
   const shut = loadFolded();
   const names = cfg.order;
@@ -420,8 +420,7 @@ export function groupedRows(rows, groupOf, cfg, draw, t, drag = {}, hover = {}, 
       })
       .on_mouse_up("left", (_e, cx) => {
         if (target) drag.drop(name, cx);
-        if (moving) moveGroup(cfg, gdrag.dragging, name);
-        if (gdrag.dragging != null) gdrag.end(cx);
+        if (gdrag.dragging != null) gdrag.drop(cx);
       })
       .on_hover((on, cx) => hover.set?.(on ? name : null, name, cx))
       .on_click((_e, cx) => {

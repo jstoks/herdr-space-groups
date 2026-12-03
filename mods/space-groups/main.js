@@ -8,7 +8,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, run, nextCommand, openOverlay, exec, hc, readTextFile, theme, shared, setShared, watchFolder, window, layout, props } from "herdr";
-import { config, classify, assignIcons, prunePicks, groupedRows, sortRows, avatar, readWork, workFolder, agentWorktrees, agentTail, agentNote, cloneLabel, cloneBadge, staleName, statusTail, sortButton, sortMenu, colorMenu, pinGroup } from "./groups.js";
+import { config, classify, assignIcons, prunePicks, groupedRows, sortRows, avatar, readWork, workFolder, agentWorktrees, agentTail, agentNote, cloneLabel, cloneBadge, staleName, statusTail, sortButton, sortMenu, colorMenu, pinGroup, moveGroup } from "./groups.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -375,6 +375,15 @@ export default class Spaces extends View {
     });
   }
 
+  // Ends a group drag: the group moves to the heading the line is on, wherever the button came up.
+  dropGroup(cx) {
+    const from = this.pressedGroup, to = this.overHeading;
+    this.pressedGroup = null;
+    this.overHeading = null;
+    if (from !== null && to !== null && from !== to) moveGroup(this.groups, from, to);
+    cx.notify();
+  }
+
   menu(w) {
     // A popup is as tall as its items; height is only the most.
     openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: w.id } } });
@@ -469,7 +478,7 @@ export default class Spaces extends View {
           over: this.overHeading,
           start: (name) => { this.pressedGroup = name; this.overHeading = name; },
           move: (name, cx) => { this.overHeading = name; cx.notify(); },
-          end: (cx) => { this.pressedGroup = null; this.overHeading = null; cx.notify(); },
+          drop: (cx) => this.dropGroup(cx),
         };
         const { items, activeAt } = groupedRows(rows, this.groupOf, this.groups, draw, t, drag, hover, gdrag);
         this.activeAt = activeAt;
@@ -641,6 +650,12 @@ export default class Spaces extends View {
         this.over = w.id;
       })
       .on_mouse_move((_e, cx) => {
+        // Dragging a group over a space aims at that space's group.
+        const group = this.groupOf.get(w.id);
+        if (this.pressedGroup !== null && group && this.overHeading !== group) {
+          this.overHeading = group;
+          cx.notify();
+        }
         const source = spaces().find(s => s.id === this.pressed);
         const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
         if (this.pressed !== null && (this.over !== over || this.overGroup !== null)) {
@@ -768,7 +783,7 @@ export default class Spaces extends View {
       .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the active space out.
         .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
-        .on_mouse_up("left", (_e, cx) => { this.pressed = null; this.overGroup = null; this.pressedGroup = null; this.overHeading = null; cx.notify(); })
+        .on_mouse_up("left", (_e, cx) => { this.pressed = null; this.overGroup = null; this.dropGroup(cx); })
         .children(list));
   }
 }
