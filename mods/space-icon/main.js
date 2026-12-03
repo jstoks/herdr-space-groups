@@ -2,6 +2,8 @@
 // { space, name, pools: [{ name, icons }], groups: [names] }; choices go to
 // shared("space.icons") and shared("space.groups").
 // Typing a prompt and pressing Enter asks Claude (claude -p) for matching emoji.
+// "New" in the GROUP row names a new group and puts the space in it. Opened with props
+// { newGroup: true } it is only that: a name box that adds a group to shared("space.madeGroups").
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
@@ -17,9 +19,22 @@ done
 [ -n "$C" ] || { echo "claude not found" >&2; exit 127; }
 PATH="$C:$PATH" exec claude -p --model haiku --tools "" --no-session-persistence "$1" </dev/null`;
 
+// The groups the picker offers: those it was opened with (the "other" group last) plus any
+// made since, before "other".
+function groupNames(p) {
+  const given = p.groups ?? [];
+  const made = (shared("space.madeGroups") ?? []).map((g) => g?.name).filter((n) => n && !given.includes(n));
+  return [...given.slice(0, -1), ...made, ...given.slice(-1)];
+}
+
 export default class SpaceIcon extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
+    this.naming = Boolean(props()?.newGroup);
+    this.groupInput = InputState.new({ placeholder: "Group name" });
+    this.groupInput.on("change", (_e, cx) => cx.notify());
+    this.groupInput.on("submit", (_e, cx) => this.makeGroup(cx));
+    if (this.naming) { this.groupInput.focus(); return; }
     this.input = InputState.new({ placeholder: "Describe it, e.g. sneaky shark at a poker table" });
     this.input.on("change", (_e, cx) => cx.notify());
     this.input.on("submit", (_e, cx) => this.generate(cx));
@@ -67,9 +82,38 @@ export default class SpaceIcon extends View {
     cx.notify();
   }
 
+  // Adds the typed group (if new) and, from the picker, puts the space in it.
+  makeGroup(cx) {
+    const p = props() ?? {};
+    const name = this.groupInput.value().trim();
+    if (!name) return;
+    const made = shared("space.madeGroups") ?? [];
+    if (!(p.groups ?? []).includes(name) && !made.some((g) => g.name === name)) setShared("space.madeGroups", [...made, { name }]);
+    if (p.newGroup) { closeOverlay(p.overlay); return; }
+    this.setGroup(name, cx);
+    this.naming = false;
+    this.groupInput.set_value("");
+    this.input.focus();
+  }
+
   render(_cx) {
     const t = theme();
     const p = props() ?? {};
+    const nameBox = () => Input.new(this.groupInput).h(28).px(10).rounded(7).border_1().border_color(t.accent)
+      .bg(t.background).text_size(12.5).text_color(t.foreground);
+    if (p.newGroup) {
+      return v_flex().id("group-new").track_focus(this.handle)
+        .on_key_down((e, cx) => {
+          if (e.key !== "escape") return;
+          closeOverlay(props().overlay);
+          cx.stop_propagation();
+        })
+        .size_full().p(12).gap(8).rounded(8).bg(t.popover)
+        .child(h_flex().items_center()
+          .child(div().flex_1().text_size(13).font_semibold().text_color(t.foreground).child("New group"))
+          .child(div().text_size(11).text_color(t.dim).child("Enter · Esc")))
+        .child(nameBox());
+    }
     const current = (shared("space.icons") ?? {})[p.space];
     const all = (p.pools ?? []).flatMap((g) => g.icons ?? []);
     const action = (id, label, onClick) =>
@@ -110,7 +154,13 @@ export default class SpaceIcon extends View {
           .child(div().text_size(10.5).text_color(t.dim).child("GROUP"))
           .child(h_flex().flex_wrap().gap(4)
             .child(chip("group-auto", "By folder", null))
-            .children(p.groups.map((name, i) => chip(`group-${i}`, name, name)))));
+            .children(groupNames(p).map((name, i) => chip(`group-${i}`, name, name)))
+            .when(!this.naming, (el) => el.child(h_flex().id("group-make").h(24).px(9).gap(4).items_center().rounded(12)
+              .text_size(11.5).cursor_pointer().border_1().border_color(t.input).text_color(t.muted)
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .on_click((_e, cx) => { this.naming = true; this.groupInput.focus(); cx.notify(); })
+              .child("+ New"))))
+          .when(this.naming, (el) => el.child(nameBox())));
       })
       .child(v_flex().flex_1().min_h(0).gap(8).overflow_y_scrollbar()
         .children((p.pools ?? []).map((g, gi) => v_flex().gap(4)

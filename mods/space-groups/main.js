@@ -8,7 +8,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, run, nextCommand, openOverlay, exec, hc, readTextFile, theme, shared, setShared, watchFolder, window, layout, props } from "herdr";
-import { config, classify, assignIcons, prunePicks, groupedRows, sortRows, avatar, readWork, workFolder, agentWorktrees, agentTail, agentNote, cloneLabel, cloneBadge, staleName, statusTail, sortButton, sortMenu } from "./groups.js";
+import { config, classify, assignIcons, prunePicks, groupedRows, sortRows, avatar, readWork, workFolder, agentWorktrees, agentTail, agentNote, cloneLabel, cloneBadge, staleName, statusTail, sortButton, sortMenu, colorMenu, pinGroup } from "./groups.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -124,7 +124,7 @@ function portChip(id, port, machine, t) {
 
 export default class Spaces extends View {
   init(_props, cx) {
-    if (props()?.sortMenu) return;
+    if (props()?.sortMenu || props()?.colorMenu) return;
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
@@ -138,6 +138,10 @@ export default class Spaces extends View {
     this.shown = new Set(spaces().map((s) => s.id));
     this.born = {};
     this.pressed = null;
+    this.overGroup = null; // the group heading a dragged space is over
+    this.hoverGroup = null; // the group heading under the pointer
+    this.pressedGroup = null; // the group heading being dragged, and the one it's over
+    this.overHeading = null;
     this.over = null;
     this.scroll = ScrollHandle.new(); // the list's position: the active space is brought into view through it
     this.activeAt = -1; // the active space's place among the list's children (headers and rows), -1 when not drawn
@@ -440,7 +444,34 @@ export default class Spaces extends View {
     if (!remote.length) {
       if (loading(null) && !rows.length) return [loadingRow(null)];
       if (this.groups.groups.length && !collapsed) {
-        const { items, activeAt } = groupedRows(rows, this.groupOf, this.groups, draw, t);
+        // A worktree space stays under its main checkout, so it's in that one's group.
+        let main = null;
+        for (const r of rows) {
+          if (!r.tree) main = r.w.id;
+          else if (main) this.groupOf.set(r.w.id, this.groupOf.get(main));
+        }
+        const drag = {
+          dragging: this.pressed,
+          over: this.overGroup,
+          move: (name, cx) => { this.overGroup = name; this.over = null; cx.notify(); },
+          drop: (name, cx) => { pinGroup(this.pressed, name); this.pressed = null; this.over = null; this.overGroup = null; cx.notify(); },
+        };
+        const hover = {
+          name: this.hoverGroup,
+          set: (to, name, cx) => {
+            if (to === null && this.hoverGroup !== name) return;
+            this.hoverGroup = to;
+            cx.notify();
+          },
+        };
+        const gdrag = {
+          dragging: this.pressedGroup,
+          over: this.overHeading,
+          start: (name) => { this.pressedGroup = name; this.overHeading = name; },
+          move: (name, cx) => { this.overHeading = name; cx.notify(); },
+          end: (cx) => { this.pressedGroup = null; this.overHeading = null; cx.notify(); },
+        };
+        const { items, activeAt } = groupedRows(rows, this.groupOf, this.groups, draw, t, drag, hover, gdrag);
         this.activeAt = activeAt;
         return items;
       }
@@ -612,8 +643,9 @@ export default class Spaces extends View {
       .on_mouse_move((_e, cx) => {
         const source = spaces().find(s => s.id === this.pressed);
         const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
-        if (this.pressed !== null && this.over !== over) {
+        if (this.pressed !== null && (this.over !== over || this.overGroup !== null)) {
           this.over = over;
+          this.overGroup = null;
           cx.notify();
         }
       })
@@ -622,9 +654,13 @@ export default class Spaces extends View {
         const over = this.over;
         this.pressed = null;
         this.over = null;
+        this.overGroup = null;
         if (from !== null && over === w.id && from !== w.id) {
           const index = spaces().findIndex(s => s.id === w.id);
           if (index !== -1) run("space.move", { id: from, index: index + 1 });
+          // Dropped among another group's spaces: it joins that group.
+          const into = this.groupOf.get(w.id);
+          if (this.groups.groups.length && into && into !== this.groupOf.get(from)) pinGroup(from, into);
         } else if (from === w.id) run("space.select", { id: w.id });
         cx.notify();
       })
@@ -681,6 +717,7 @@ export default class Spaces extends View {
   render() {
     const t = theme();
     if (props()?.sortMenu) return sortMenu(t);
+    if (props()?.colorMenu) return colorMenu(t);
     const collapsed = narrow();
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
     const sp = spaces();
@@ -721,13 +758,17 @@ export default class Spaces extends View {
       .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .when(collapsed, el => el.pl(0).pr(0).justify_center())
         .when(!collapsed, el => el.child(div().flex_1().child("Spaces"))
-          .child(sortButton(t, this.groups)))
+          .child(sortButton(t, this.groups))
+          .child(div().id("group-new").size(26).flex_none().flex().items_center().justify_center().rounded(6)
+            .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip("New group")
+            .on_click(() => openOverlay({ mod: "space-icon", kind: "popup", width: 280, height: 120, props: { newGroup: true } }))
+            .child(svg("mods/workspace-chrome/folder-plus.svg").size(14))))
         .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
           .on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14))))
       .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the active space out.
         .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
-        .on_mouse_up("left", (_e, cx) => { this.pressed = null; cx.notify(); })
+        .on_mouse_up("left", (_e, cx) => { this.pressed = null; this.overGroup = null; this.pressedGroup = null; this.overHeading = null; cx.notify(); })
         .children(list));
   }
 }
